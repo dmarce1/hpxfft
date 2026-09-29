@@ -1,0 +1,7 @@
+/build/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/Testing/
+/*.cmake
+compile_commands.json
