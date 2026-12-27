@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.18)
+project(hpxfftw3_example LANGUAGES CXX)
+find_package(FFTW3 CONFIG REQUIRED)
+add_executable(hpxfftw3_example main.cpp)
+target_link_libraries(hpxfftw3_example PRIVATE FFTW3::fftw3_hpx)

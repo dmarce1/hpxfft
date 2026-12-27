@@ -1,0 +1,10 @@
+--- a/libs/core/allocator_support/CMakeLists.txt
++++ b/libs/core/allocator_support/CMakeLists.txt
+@@ -48,6 +48 @@
+-if(HPX_ALLOCATOR_SUPPORT_WITH_CACHING)
+-  set(allocator_support_headers
+-      ${allocator_support_headers}
+-      hpx/allocator_support/thread_local_caching_allocator.hpp
+-  )
+-endif()
++list(APPEND allocator_support_headers hpx/allocator_support/thread_local_caching_allocator.hpp)

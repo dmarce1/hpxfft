@@ -1,0 +1,469 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,10 +1,10 @@
+-cmake_minimum_required (VERSION 3.10)
++cmake_minimum_required (VERSION 3.18)
+
+ if (NOT DEFINED CMAKE_BUILD_TYPE)
+   set (CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
+ endif ()
+
+-project (fftw)
++project (hpxfftw3)
+
+ if (POLICY CMP0042)
+   cmake_policy (SET CMP0042 NEW)
+@@ -13,6 +13,7 @@
+ option (BUILD_SHARED_LIBS "Build shared libraries" ON)
+ option (BUILD_TESTS "Build tests" ON)
+
++option (ENABLE_HPX "Build HPX 2 threading and distributed transforms" ON)
+ option (ENABLE_OPENMP "Use OpenMP for multithreading" OFF)
+ option (ENABLE_THREADS "Use pthread for multithreading" OFF)
+ option (WITH_COMBINED_THREADS "Merge thread library" OFF)
+@@ -27,6 +28,27 @@
+ option (ENABLE_AVX2 "Compile with AVX2 instruction set support" OFF)
+
+ option (DISABLE_FORTRAN "Disable Fortran wrapper routines" OFF)
++
++if (ENABLE_HPX)
++  if (ENABLE_THREADS OR ENABLE_OPENMP OR WITH_COMBINED_THREADS)
++    message(FATAL_ERROR "The HPX backend replaces the pthreads and OpenMP backends. Disable those options.")
++  endif ()
++  if (ENABLE_QUAD_PRECISION)
++    message(FATAL_ERROR "HPX transforms support float, double and long double.")
++  endif ()
++  if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/dft/scalar/codelets/n1_2.c")
++    message(FATAL_ERROR "FFTW codelets missing. Run hpx/prepare-codelets.sh before configuring.")
++  endif ()
++  find_package(HPX 2 CONFIG REQUIRED)
++  if (NOT DEFINED HPX_ALLOCATOR_SUPPORT_WITH_CACHING OR HPX_ALLOCATOR_SUPPORT_WITH_CACHING)
++    message(FATAL_ERROR "Set HPX_DIR to HPX built with HPX_ALLOCATOR_SUPPORT_WITH_CACHING=OFF. See hpx/README.md.")
++  endif ()
++  if (NOT HPX_VERSION_MAJOR EQUAL 2 OR NOT HPX_WITH_DISTRIBUTED_RUNTIME OR
++      NOT HPX_WITH_NETWORKING OR NOT HPX_WITH_PARCELPORT_MPI OR HPX_WITH_PARCELPORT_TCP)
++    message(FATAL_ERROR "Use HPX 2 with networking, HPX_WITH_PARCELPORT_MPI=ON and HPX_WITH_PARCELPORT_TCP=OFF.")
++  endif ()
++  set(HAVE_THREADS TRUE)
++endif ()
+
+ include(GNUInstallDirs)
+
+@@ -115,7 +137,7 @@
+ if (ENABLE_THREADS)
+   find_package (Threads)
+ endif ()
+-if (Threads_FOUND)
++if (ENABLE_THREADS AND Threads_FOUND)
+   if(CMAKE_USE_PTHREADS_INIT)
+     set (USING_POSIX_THREADS 1)
+   endif ()
+@@ -125,7 +147,7 @@
+ if (ENABLE_OPENMP)
+   find_package (OpenMP COMPONENTS C REQUIRED)
+ endif ()
+-if (OPENMP_FOUND)
++if (ENABLE_OPENMP AND OPENMP_FOUND)
+   set (HAVE_OPENMP TRUE)
+ endif ()
+
+@@ -192,7 +214,7 @@
+   endforeach ()
+ endif ()
+
+-if (HAVE_SSE2 OR HAVE_AVX)
++if (HAVE_SSE2 OR HAVE_AVX OR HAVE_AVX2)
+   set (HAVE_SIMD TRUE)
+ endif ()
+ file(GLOB           fftw_api_SOURCE                 api/*.c             api/*.h)
+@@ -279,7 +301,7 @@
+   list (APPEND SOURCEFILES ${fftw_dft_simd_avx2_SOURCE} ${fftw_rdft_simd_avx2_SOURCE})
+ endif ()
+
+-set (FFTW_VERSION 3.3.10)
++set (FFTW_VERSION 3.3.11)
+
+ set (PREC_SUFFIX)
+ if (ENABLE_FLOAT)
+@@ -309,7 +331,9 @@
+ endif ()
+
+ add_library (${fftw3_lib} ${SOURCEFILES})
+-target_include_directories (${fftw3_lib} INTERFACE $<INSTALL_INTERFACE:include>)
++target_include_directories (${fftw3_lib} INTERFACE
++  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/api>
++  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+ if (MSVC)
+   if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
+     add_compile_options(-bigobj)
+@@ -335,12 +359,7 @@
+ if (HAVE_AVX2)
+   set_source_files_properties (${fftw_dft_simd_avx2_SOURCE}
+                                ${fftw_rdft_simd_avx2_SOURCE}
+-                               PROPERTIES COMPILE_FLAGS "${AVX2_FLAG}")
+-endif ()
+-if (HAVE_FMA)
+-  set_source_files_properties (${fftw_dft_simd_avx2_SOURCE}
+-                               ${fftw_rdft_simd_avx2_SOURCE}
+-                               PROPERTIES COMPILE_FLAGS "${FMA_FLAG}")
++                               PROPERTIES COMPILE_FLAGS "${AVX2_FLAG} ${FMA_FLAG}")
+ endif ()
+ if (HAVE_LIBM)
+   target_link_libraries (${fftw3_lib} m)
+@@ -348,7 +367,7 @@
+
+ set (subtargets ${fftw3_lib})
+
+-if (Threads_FOUND)
++if (ENABLE_THREADS AND Threads_FOUND)
+   if (WITH_COMBINED_THREADS)
+     target_link_libraries (${fftw3_lib} ${CMAKE_THREAD_LIBS_INIT})
+   else ()
+@@ -360,7 +379,7 @@
+   endif ()
+ endif ()
+
+-if (OPENMP_FOUND)
++if (ENABLE_OPENMP AND OPENMP_FOUND)
+   add_library (${fftw3_lib}_omp ${fftw_omp_SOURCE})
+   target_include_directories (${fftw3_lib}_omp INTERFACE $<INSTALL_INTERFACE:include>)
+   target_link_libraries (${fftw3_lib}_omp ${fftw3_lib})
+@@ -376,7 +395,32 @@
+ 	  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+ endforeach ()
+-install(TARGETS ${fftw3_lib}
++set(fftw_exports ${fftw3_lib})
++if (ENABLE_HPX)
++  set(hpx_lib ${fftw3_lib}_hpx)
++  add_library(${hpx_lib} ${fftw_par_SOURCE} threads/hpx.cpp hpx/convenience.c hpx/distributed.cpp boost/queues.cpp boost/numa.cpp)
++  target_compile_features(${hpx_lib} PUBLIC cxx_std_20)
++  target_compile_definitions(${hpx_lib} PRIVATE FFTW_HPX_BACKEND)
++  target_link_libraries(${hpx_lib} PUBLIC ${fftw3_lib} HPX::hpx)
++  target_include_directories(${hpx_lib} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/hpx>
++    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/boost>)
++  add_library(FFTW3::${hpx_lib} ALIAS ${hpx_lib})
++  list(APPEND fftw_exports ${hpx_lib})
++  install(FILES hpx/fftw3-hpx.h boost/fftw3-hpx-runtime.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
++  install(FILES COPYING COPYRIGHT DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3)
++  install(FILES hpx/LICENSING.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3/hpx)
++  install(FILES boost/LICENSE_1_0.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3/boost)
++  if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PREC_SUFFIX)
++    include(CheckSymbolExists)
++    check_symbol_exists(PR_SET_THP_DISABLE "sys/prctl.h" HAVE_PR_SET_THP_DISABLE)
++    install(PROGRAMS boost/fftw-hpx-low-memory DESTINATION ${CMAKE_INSTALL_BINDIR})
++    if (HAVE_PR_SET_THP_DISABLE)
++      add_executable(fftw-hpx-small-pages boost/fftw-hpx-small-pages.c)
++      install(TARGETS fftw-hpx-small-pages RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
++    endif ()
++  endif ()
++endif ()
++install(TARGETS ${fftw_exports}
+           EXPORT FFTW3LibraryDepends
+           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+@@ -396,9 +440,15 @@
+
+ if (BUILD_TESTS)
+
++  if (ENABLE_HPX)
++    list(REMOVE_ITEM fftw_libbench2_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/libbench2/main.c)
++    list(APPEND fftw_libbench2_SOURCE hpx/bench.cpp)
++  endif ()
+   add_executable (bench ${fftw_libbench2_SOURCE} tests/bench.c tests/hook.c tests/fftw-bench.c)
+
+-  if (ENABLE_THREADS AND NOT WITH_COMBINED_THREADS)
++  if (ENABLE_HPX)
++    target_link_libraries(bench PRIVATE ${hpx_lib})
++  elseif (ENABLE_THREADS AND NOT WITH_COMBINED_THREADS)
+     target_link_libraries (bench ${fftw3_lib}_threads)
+   else ()
+     target_link_libraries (bench ${fftw3_lib})
+@@ -407,7 +457,49 @@
+
+   enable_testing ()
+
+-  if (Threads_FOUND)
++  if (ENABLE_HPX)
++    add_test(NAME hpx_threads COMMAND bench --hpx:threads=3 -oestimate -onthreads=3 -y 128x64 -y ir64x64 -y ib256)
++    if (NOT PREC_SUFFIX)
++      add_executable(hpx_verify hpx/test.cpp)
++      target_link_libraries(hpx_verify PRIVATE ${hpx_lib})
++      add_test(NAME hpx_single COMMAND hpx_verify --hpx:threads=1)
++      set_tests_properties(hpx_single PROPERTIES ENVIRONMENT "HPXFFTW_EXPECT_QUEUES=1")
++      add_test(NAME hpx_scheduler_override COMMAND hpx_verify --hpx:threads=2 --hpx:queuing=local)
++      add_test(NAME hpx_scheduler_opt_out COMMAND hpx_verify --hpx:threads=2)
++      set_tests_properties(hpx_scheduler_override PROPERTIES ENVIRONMENT "HPXFFTW_EXPECT_QUEUES=0")
++      set_tests_properties(hpx_scheduler_opt_out PROPERTIES
++        ENVIRONMENT "HPXFFTW_KEEP_HPX_QUEUES=1;HPXFFTW_EXPECT_QUEUES=0")
++      find_package(MPI REQUIRED COMPONENTS CXX)
++      foreach(sites 2 3 4)
++        add_test(NAME hpx_mpi_${sites}
++          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${sites}
++            ${MPIEXEC_PREFLAGS} $<TARGET_FILE:hpx_verify> ${MPIEXEC_POSTFLAGS}
++            --hpx:threads=3 --hpx:localities=${sites} --hpx:bind=none
++            --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:ini=hpx.parcel.bootstrap=mpi)
++        set_tests_properties(hpx_mpi_${sites} PROPERTIES
++          ENVIRONMENT "HPXFFTW_EXPECT_SITES=${sites}" TIMEOUT 90)
++      endforeach()
++      add_test(NAME hpx_mpi_tiles
++        COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4
++          ${MPIEXEC_PREFLAGS} $<TARGET_FILE:hpx_verify> ${MPIEXEC_POSTFLAGS}
++          --hpx:threads=3 --hpx:localities=4 --hpx:bind=none
++          --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:ini=hpx.parcel.bootstrap=mpi)
++      set_tests_properties(hpx_mpi_tiles PROPERTIES
++        ENVIRONMENT "HPXFFTW_EXPECT_SITES=4;HPXFFTW_STRIP_KIB=128;HPXFFTW_RENDEZVOUS=1" TIMEOUT 120)
++      # A single worker must be able to progress the channel while
++      # waiting for a peer. Also cover the optional eager protocol.
++      add_test(NAME hpx_mpi_eager
++        COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
++          ${MPIEXEC_PREFLAGS} $<TARGET_FILE:hpx_verify> ${MPIEXEC_POSTFLAGS}
++          --hpx:threads=1 --hpx:localities=2 --hpx:bind=none
++          --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:ini=hpx.parcel.bootstrap=mpi)
++      set_tests_properties(hpx_mpi_eager PROPERTIES
++        ENVIRONMENT "HPXFFTW_EXPECT_SITES=2;HPXFFTW_STRIP_KIB=112;HPXFFTW_RENDEZVOUS=0" TIMEOUT 90)
++      # Force multi-strip traffic with uneven slabs in a small test.
++      set_property(TEST hpx_mpi_2 APPEND PROPERTY ENVIRONMENT "HPXFFTW_STRIP_KIB=768")
++      set_property(TEST hpx_mpi_3 APPEND PROPERTY ENVIRONMENT "HPXFFTW_STRIP_KIB=112")
++    endif ()
++  elseif (ENABLE_THREADS AND Threads_FOUND)
+
+     macro (fftw_add_test problem)
+       add_test (NAME ${problem} COMMAND bench -s ${problem})
+@@ -441,7 +533,7 @@
+ 	  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/fftw3${PREC_SUFFIX}
+          COMPONENT Development)
+
+-export (TARGETS ${fftw3_lib} NAMESPACE FFTW3:: FILE ${PROJECT_BINARY_DIR}/FFTW3LibraryDepends.cmake)
++export (TARGETS ${fftw_exports} NAMESPACE FFTW3:: FILE ${PROJECT_BINARY_DIR}/FFTW3LibraryDepends.cmake)
+ install(EXPORT FFTW3LibraryDepends
+         NAMESPACE FFTW3::
+         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/fftw3${PREC_SUFFIX}
+--- a/FFTW3Config.cmake.in
++++ b/FFTW3Config.cmake.in
+@@ -10,6 +10,18 @@
+ set (FFTW3@PREC_SUFFIX@_LIBRARY_DIRS @CMAKE_INSTALL_FULL_LIBDIR@)
+ set (FFTW3@PREC_SUFFIX@_INCLUDE_DIRS @CMAKE_INSTALL_FULL_INCLUDEDIR@)
+
++if (@ENABLE_HPX@)
++  include(CMakeFindDependencyMacro)
++  find_dependency(HPX 2 CONFIG)
++  if (NOT HPX_VERSION_MAJOR EQUAL 2 OR NOT HPX_WITH_PARCELPORT_MPI OR HPX_WITH_PARCELPORT_TCP OR
++      NOT DEFINED HPX_ALLOCATOR_SUPPORT_WITH_CACHING OR HPX_ALLOCATOR_SUPPORT_WITH_CACHING)
++    set(${CMAKE_FIND_PACKAGE_NAME}_FOUND FALSE)
++    set(${CMAKE_FIND_PACKAGE_NAME}_NOT_FOUND_MESSAGE
++        "This FFTW3 package requires HPX 2 with only the MPI parcelport and HPX_ALLOCATOR_SUPPORT_WITH_CACHING=OFF.")
++    return()
++  endif ()
++endif ()
++
+ include ("${CMAKE_CURRENT_LIST_DIR}/FFTW3LibraryDepends.cmake" OPTIONAL)
+
+ if (CMAKE_VERSION VERSION_LESS 2.8.3)
+--- a/threads/threads.h
++++ b/threads/threads.h
+@@ -34,6 +34,12 @@
+
+ void X(spawn_loop)(int loopmax, int nthreads,
+ 		   spawn_function proc, void *data);
++#ifdef FFTW_HPX_BACKEND
++/* A leaf cannot start or wait for another HPX task. */
++void X(spawn_leaf)(int loopmax, int nthreads, spawn_function proc, void *data);
++/* Spread substantial transpose copies over a partially occupied pool. */
++void X(spawn_copy)(int jobs, spawn_function proc, void *data);
++#endif
+ int X(ithreads_init)(void);
+ void X(threads_cleanup)(void);
+
+--- a/threads/dft-vrank-geq1.c
++++ b/threads/dft-vrank-geq1.c
+@@ -33,6 +33,9 @@
+      plan **cldrn;
+      INT its, ots;
+      int nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      const S *solver;
+ } P;
+
+@@ -66,6 +69,12 @@
+      d.cldrn = ego->cldrn;
+      d.ri = ri; d.ii = ii; d.ro = ro; d.io = io;
+
++#ifdef FFTW_HPX_BACKEND
++     if (ego->leaf) {
++          X(spawn_leaf)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
++          return;
++     }
++#endif
+      X(spawn_loop)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
+ }
+
+@@ -132,6 +141,22 @@
+
+      return 1;
+ }
++
++#ifdef FFTW_HPX_BACKEND
++/* One level of parallelism suffices for many independent small DFTs.
++   Divide the per-task budget instead of multiplying tensor dimensions. */
++static int small_batch(const problem_dft *p, int vdim, INT block_size)
++{
++     INT budget = (256 * 1024) / (2 * sizeof(R)) / block_size;
++     int i;
++     for (i = 0; budget && i < p->sz->rnk; ++i)
++          budget /= p->sz->dims[i].n;
++     for (i = 0; budget && i < p->vecsz->rnk; ++i)
++          if (i != vdim)
++               budget /= p->vecsz->dims[i].n;
++     return budget != 0;
++}
++#endif
+
+ static plan *mkplan(const solver *ego_, const problem *p_, planner *plnr)
+ {
+@@ -143,6 +168,9 @@
+      iodim *d;
+      plan **cldrn = (plan **) 0;
+      int i, nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      INT its, ots, block_size;
+      tensor *vecsz = 0;
+
+@@ -158,6 +186,13 @@
+      block_size = (d->n + plnr->nthr - 1) / plnr->nthr;
+      nthr = (int)((d->n + block_size - 1) / block_size);
+      plnr->nthr = (plnr->nthr + nthr - 1) / nthr;
++#ifdef FFTW_HPX_BACKEND
++     if (plnr->nthr > 1 && plnr->nthr <= 4 && nthr >= 16 &&
++         !X(spawnloop_callback) && FINITE_RNK(p->sz->rnk) &&
++         small_batch(p, vdim, block_size))
++          plnr->nthr = 1;
++     leaf = plnr->nthr == 1;
++#endif
+      its = d->is * block_size;
+      ots = d->os * block_size;
+
+@@ -182,6 +217,9 @@
+      pln->its = its;
+      pln->ots = ots;
+      pln->nthr = nthr;
++#ifdef FFTW_HPX_BACKEND
++     pln->leaf = leaf;
++#endif
+
+      pln->solver = ego;
+      X(ops_zero)(&pln->super.super.ops);
+--- a/threads/rdft-vrank-geq1.c
++++ b/threads/rdft-vrank-geq1.c
+@@ -33,6 +33,9 @@
+      plan **cldrn;
+      INT its, ots;
+      int nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      const S *solver;
+ } P;
+
+@@ -63,6 +66,12 @@
+      d.cldrn = ego->cldrn;
+      d.I = I; d.O = O;
+
++#ifdef FFTW_HPX_BACKEND
++     if (ego->leaf) {
++          X(spawn_leaf)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
++          return;
++     }
++#endif
+      X(spawn_loop)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
+ }
+
+@@ -140,6 +149,9 @@
+      iodim *d;
+      plan **cldrn = (plan **) 0;
+      int i, nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      INT its, ots, block_size;
+      tensor *vecsz;
+
+@@ -156,6 +168,9 @@
+      block_size = (d->n + plnr->nthr - 1) / plnr->nthr;
+      nthr = (int)((d->n + block_size - 1) / block_size);
+      plnr->nthr = (plnr->nthr + nthr - 1) / nthr;
++#ifdef FFTW_HPX_BACKEND
++     leaf = plnr->nthr == 1;
++#endif
+      its = d->is * block_size;
+      ots = d->os * block_size;
+
+@@ -179,6 +194,9 @@
+      pln->its = its;
+      pln->ots = ots;
+      pln->nthr = nthr;
++#ifdef FFTW_HPX_BACKEND
++     pln->leaf = leaf;
++#endif
+
+      pln->solver = ego;
+      X(ops_zero)(&pln->super.super.ops);
+--- a/threads/vrank-geq1-rdft2.c
++++ b/threads/vrank-geq1-rdft2.c
+@@ -35,6 +35,9 @@
+      plan **cldrn;
+      INT its, ots;
+      int nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      const S *solver;
+ } P;
+
+@@ -68,6 +71,12 @@
+      d.cldrn = ego->cldrn;
+      d.r0 = r0; d.r1 = r1; d.cr = cr; d.ci = ci;
+
++#ifdef FFTW_HPX_BACKEND
++     if (ego->leaf) {
++          X(spawn_leaf)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
++          return;
++     }
++#endif
+      X(spawn_loop)(ego->nthr, ego->nthr, spawn_apply, (void*) &d);
+ }
+
+@@ -150,6 +159,9 @@
+      iodim *d;
+      plan **cldrn = (plan **) 0;
+      int i, nthr;
++#ifdef FFTW_HPX_BACKEND
++     int leaf;
++#endif
+      INT its, ots, block_size;
+      tensor *vecsz;
+
+@@ -166,6 +178,9 @@
+      block_size = (d->n + plnr->nthr - 1) / plnr->nthr;
+      nthr = (int)((d->n + block_size - 1) / block_size);
+      plnr->nthr = (plnr->nthr + nthr - 1) / nthr;
++#ifdef FFTW_HPX_BACKEND
++     leaf = plnr->nthr == 1;
++#endif
+      X(rdft2_strides)(p->kind, d, &its, &ots);
+      its *= block_size; ots *= block_size;
+
+@@ -191,6 +206,9 @@
+      pln->its = its;
+      pln->ots = ots;
+      pln->nthr = nthr;
++#ifdef FFTW_HPX_BACKEND
++     pln->leaf = leaf;
++#endif
+
+      pln->solver = ego;
+      X(ops_zero)(&pln->super.super.ops);

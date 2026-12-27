@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSL-1.0 OR GPL-2.0-or-later
+# Configure glibc before it initializes, on the rank that will run HPX.
+# Preserve explicit allocator policy, including an empty override.
+set -eu
+if [ "$#" -eq 0 ]; then
+    echo 'Usage: fftw-hpx-low-memory PROGRAM [ARG ...]' >&2
+    exit 2
+fi
+if [ -z "${HPXFFTW_KEEP_MALLOC_DEFAULTS+x}${GLIBC_TUNABLES+x}${MALLOC_ARENA_MAX+x}${MALLOC_ARENA_TEST+x}" ]; then
+    export HPXFFTW_AUTO_ARENAS=1
+    export MALLOC_ARENA_MAX=2
+    export GLIBC_TUNABLES=glibc.malloc.tcache_count=0
+fi
+exec "$@"

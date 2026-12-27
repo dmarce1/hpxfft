@@ -1,0 +1,2 @@
+# Preserve patch bytes, including space-prefixed tabbed context.
+*.patch -text whitespace=-space-before-tab

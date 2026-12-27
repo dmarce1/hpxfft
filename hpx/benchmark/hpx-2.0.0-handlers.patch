@@ -1,0 +1,42 @@
+--- a/libs/full/parcelset/src/parcelhandler.cpp
++++ b/libs/full/parcelset/src/parcelhandler.cpp
+@@ -11,6 +11,7 @@
+
+ #if defined(HPX_HAVE_NETWORKING)
+ #include <hpx/assert.hpp>
++#include <hpx/datastructures/detail/small_vector.hpp>
+ #include <hpx/modules/errors.hpp>
+ #include <hpx/modules/format.hpp>
+ #include <hpx/modules/functional.hpp>
+@@ -530,17 +531,22 @@
+                 constexpr message_handler::flush_mode flush_mode =
+                     message_handler::flush_mode_background_work;
+
+-                message_handler_map handlers = handlers_;
+-                unlock_guard<std::unique_lock<mutex_type>> ul(l);
+-
+-                for (auto& handler : handlers | std::views::values)
++                // Keep handlers alive while unlocked. Copying the keys on each
++                // progress poll also clones localities and action names.
++                hpx::detail::small_vector<std::shared_ptr<message_handler>, 8>
++                    handlers;
++                for (auto const& handler : handlers_ | std::views::values)
+                 {
+                     if (handler)
+-                    {
+-                        did_some_work =
+-                            handler->flush(flush_mode, stop_buffering) ||
+-                            did_some_work;
+-                    }
++                        handlers.push_back(handler);
++                }
++                unlock_guard<std::unique_lock<mutex_type>> ul(l);
++
++                for (auto const& handler : handlers)
++                {
++                    did_some_work =
++                        handler->flush(flush_mode, stop_buffering) ||
++                        did_some_work;
+                 }
+             }
+         }

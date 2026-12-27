@@ -1,157 +1,66 @@
-# HPX FFT layout planner prototype
+# hpxfftw3
 
-This prototype plans distributed FFT layout changes for uniform or mixed
-radices. It treats each independent index digit as either:
+Distributed Fourier transforms using HPX 2 tasks and localities over
+the MPI parcelport. The library uses no direct MPI calls. The integrated
+build excludes the FFTW MPI, pthreads and OpenMP backends. The stock
+comparison executable uses MPI and pthreads.
 
-- an owner digit, which selects an HPX locality; or
-- a local digit, whose FFT radix stage can execute on that locality.
+## Source layout and licensing
 
-`plan_transpositions` accepts an initial ownership layout and an optional
-required final layout. It returns the local FFT stages and intervening
-transpositions that minimize aggregate network bytes, excluding self-copies.
-Concatenate the factor digits for the transform dimensions in any documented
-order. Thus `2^n`, `3^n`, a composite radix such as 6, and arbitrary products
-such as `2 * 3 * 5` use the same interface.
+| Directory | Contents | License |
+|---|---|---|
+| [boost](boost/) | Independent HPX transpose, scheduler and runtime helpers | [Boost Software License 1.0](boost/LICENSE_1_0.txt) |
+| [fftw](fftw/) | Unmodified [FFTW](https://github.com/FFTW/fftw3) submodule at `a7b679c528330cf6258253d6dcf5ec90552e6c93` | GPL-2.0-or-later with file-specific notices |
+| [integration](integration/) | FFTW thread adapter and build-time patch | GPL-2.0-or-later |
+| [hpx](hpx/) | FFTW planner, public bindings, tests, examples and benchmarks | GPL-2.0-or-later subject to individual notices |
 
-```cpp
-#include <hpxfft/layout_planner.hpp>
+The **combined library** is distributed under GPL-2.0-or-later. See
+[license boundaries](hpx/LICENSING.md), [COPYING](COPYING) and [COPYRIGHT](COPYRIGHT).
+To use the independent HPX code without FFTW, copy just [boost/](boost/)
+and follow its [standalone instructions](boost/README.md).
 
-// A 3-D 81 x 81 x 81 transform: four radix-3 digits per dimension.
-// Digit indices are x=[0,3], y=[4,7], z=[8,11].
-hpxfft::data_layout input{
-    12,
-    hpxfft::make_digit_mask({0, 4, 8, 1, 5, 9}),
-    3
-};
+## Obtain the sources
 
-// No final layout: leave the result wherever the cheapest plan ends.
-auto free_output = hpxfft::plan_transpositions(input);
+The ZIP includes the pinned FFTW checkout and the verified FFTW 3.3.11
+archive in `dist/` for code generation. Build directly after extraction.
+To recover the Git repositories from a ZIP with a `history/` directory,
+run `bash history/restore.sh /path/to/new/checkout`. Choose a new directory.
+This uses local bundles and needs no network access.
 
-// Restore the original distribution.
-auto restored = hpxfft::plan_transpositions(input, input);
+For a Git checkout without the bundled sources, initialize the submodule
+and fetch the codelets once. The second command accepts an optional local
+path to the upstream tarball. CMake also accepts `-DFFTW_ARCHIVE=/path/to/fftw-3.3.11.tar.gz`.
 
-// Mixed radix. The two layouts both describe six localities even though one
-// owns one radix-6 digit and the other owns radix-2 and radix-3 digits.
-hpxfft::data_layout mixed_from{
-    {6, 2, 3, 2, 3}, hpxfft::make_digit_mask({0})
-};
-hpxfft::data_layout mixed_to{
-    {6, 2, 3, 2, 3}, hpxfft::make_digit_mask({1, 2})
-};
-auto mixed_plan = hpxfft::plan_transpositions(mixed_from, mixed_to);
+```sh
+git submodule update --init --recursive
+./hpx/prepare-codelets.sh
 ```
 
-Run the tests and the illustrated demonstration together with:
+CMake copies upstream sources into the build tree, applies
+[integration/fftw.patch](integration/fftw.patch) there, and imports only the
+missing codelets and Fortran interfaces. The submodule stays clean. The
+build needs CMake 3.18+, C++20, Bash, GNU patch, GNU tar and sha256sum.
+The upstream Autotools build inside `fftw/` is unchanged.
 
-```bash
-make test
+## Build and test
+
+Use HPX 2 built with the matching MPI compiler and launcher. Enable the
+MPI parcelport and turn off TCP and allocator caching. The example points
+to the installation on MrCharlie. Set `HPX_DIR` to the matching prefix
+on your machine. See [HPX build instructions](hpx/benchmark/README.md#measuring-allocator-retention)
+for the runtime patches used in the benchmarks. Select SIMD options for the target CPU.
+
+```sh
+export HPX_DIR="$HOME/local/hpx-2.0.0-mpi-nocache-fft-index/lib/cmake/HPX"
+cmake -S . -B build -DHPX_DIR="$HPX_DIR" -DCMAKE_BUILD_TYPE=Release \
+  -DENABLE_SSE2=ON -DENABLE_AVX2=ON -DCMAKE_INSTALL_PREFIX="$PWD/build/install"
+cmake --build build --parallel 4
+ctest --test-dir build -R '^hpx_' --output-on-failure --no-tests=error
+cmake --install build
 ```
 
-Run only the demonstration with `make demo`.
-
-## Transfer formula
-
-Suppose consecutive layouts have owner sets `A` and `B`. Balanced layouts
-obey
-
-```text
-∏(d in A) radix[d] = ∏(d in B) radix[d] = number of localities.
-```
-
-The source-locality fanout and moved fraction are
-
-```text
-F(A,B) = ∏(d in A ∖ B) radix[d] = ∏(d in B ∖ A) radix[d]
-moved(A,B) / array_size = 1 - 1/F(A,B).
-```
-
-For a complete route `L0, L1, ..., Lk`, add these fractions. Multiply the sum
-by the global element count and element size to obtain bytes. This includes
-radix 2 as the special case `F = 2^r`, and it explains why a mixed-radix
-exchange may remove one digit but add two.
-
-Uniform-radix free-output planning and restoration to the initial layout use
-scalable exact constructions. Mixed radices and arbitrary final layouts use an
-exact A* search over balanced ownership masks. That search is deliberately
-bounded by `planner_options::max_candidate_layouts`, since the number of
-arbitrary digit layouts is combinatorial. The default comfortably covers the
-12-digit examples used to explore 3-D decompositions.
-
-## Bluestein transfer planning
-
-`plan_bluestein_transfers` plans the forward and inverse convolution FFTs as
-one operation. Supply the exact factorization of the padded convolution length
-`M`; its product must satisfy `M >= 2*N-1`.
-
-```cpp
-// N=25, M=2^3*3^2=72. One radix-2 and one radix-3 digit select six
-// localities. Requiring the same final mask restores that distribution.
-auto owners = hpxfft::make_digit_mask({0, 3});
-auto factors = hpxfft::make_radix_factorization({{2, 3}, {3, 2}});
-auto bluestein = hpxfft::plan_bluestein_transfers(
-    25,
-    factors,
-    owners,
-    owners
-);
-```
-
-There is also a pure-radix convenience overload:
-
-```cpp
-// Chooses the smallest power of two at least 2*17-1: M=64.
-auto radix2 = hpxfft::plan_bluestein_transfers(
-    17, 2, hpxfft::make_digit_mask({0, 1, 2})
-);
-```
-
-The final forward layout is the initial inverse layout, so the cached kernel
-spectrum can be multiplied pointwise without a transpose. With an arbitrary
-required final layout, the two FFT routes are optimized jointly rather than
-planning each pass independently.
-
-If `C_F` and `C_I` are the returned forward and inverse costs measured in
-complete `M`-value convolution buffers, then
-
-```text
-convolution-array equivalents = C_F + C_I
-input-array equivalents       = (C_F + C_I) * M/N
-bytes                          = (C_F + C_I) * M * batch_count * value_size.
-```
-
-This is a dense-buffer communication model. It assumes zero padding, chirp
-multiplication, the pointwise multiplication, and final extraction are local.
-The convolution-kernel FFT is assumed precomputed and is not charged. A future
-sparsity-aware model could avoid sending known padded zeros before the first
-stages make the buffer dense.
-
-## Prime-factor (Good--Thomas) coordinates
-
-For pairwise-coprime factors, a Good--Thomas/PFA transform uses CRT digits
-instead of positional Cooley--Tukey digits. Once every layout in a plan is
-expressed in one CRT basis, those digits are still independent and the product
-and fanout formulas above apply unchanged. For example, factors 3 and 5 can be
-represented by radix digits `{3, 5}`.
-
-What is *not* interchangeable is a physical block/positional layout and a CRT
-layout. For arbitrary partitions `A_p` and `B_q` over `P` localities, and with
-free relabeling of logical locality coordinates, the general one-transition
-formula is
-
-```text
-moved(A,B) = N - max over permutations pi of
-                 Σ_p |A_p ∩ B_pi(p)|.
-```
-
-That is a maximum-weight matching on the layout-overlap matrix. The current C++
-API stores one shared digit basis, so it handles plans wholly inside a PFA/CRT
-basis but does not yet calculate a positional-to-CRT (or block-to-CRT) overlap.
-Such cross-basis layouts need a coordinate-map descriptor and this overlap
-oracle; treating them as an ordinary digit transpose would undercount or
-miscount communication.
-
-The model assumes that locality-coordinate relabeling is free and that the
-chosen Cooley--Tukey or same-basis PFA schedule permits any newly local radix
-stage to execute. It minimizes aggregate bytes rather than latency, topology
-congestion, or HPX action count; those can be added as alternative edge-cost
-policies later.
+Read the [API and launch guide](hpx/README.md), the
+[example](hpx/example/main.cpp) and the [benchmark guide](hpx/benchmark/README.md).
+Set `HPXFFTW_PEER_KIB=0` on all localities before planning for the
+single-buffer transpose. The default budget permits up to 1 MiB of extra
+receive storage per plan per locality for eligible two- or four-way exchanges.

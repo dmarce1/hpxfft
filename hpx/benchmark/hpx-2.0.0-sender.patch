@@ -1,0 +1,29 @@
+--- a/libs/full/parcelset/include/hpx/parcelset/encode_parcels.hpp
++++ b/libs/full/parcelset/include/hpx/parcelset/encode_parcels.hpp
+@@ -197,7 +197,16 @@
+                     num_chunks += ps[parcels_sent].num_chunks();
+                 }
+
+-                buffer.data_.reserve(arg_size);
++                // Preprocessing counts external zero-copy chunks as inline
++                // bytes. Keep the full size for batching, but avoid reserving
++                // a second payload in every cached sender connection. The
++                // archive can still grow the vector for actual inline data.
++                auto const threshold = pp.get_zero_copy_serialization_threshold();
++                bool const chunked = (archive_flags & static_cast<int>(
++                    serialization::archive_flags::disable_data_chunking)) == 0;
++                buffer.data_.reserve(!filter && chunked && threshold < arg_size ?
++                        threshold :
++                        arg_size);
+                 buffer.chunks_.reserve(num_chunks);
+
+                 // mark start of serialization
+@@ -213,7 +222,7 @@
+
+                     serialization::output_archive archive(buffer.data_,
+                         archive_flags, &buffer.chunks_, filter.get(),
+-                        pp.get_zero_copy_serialization_threshold());
++                        threshold);
+
+                     if (num_parcels != static_cast<std::size_t>(-1))
+                         archive << parcels_sent;    //-V128

@@ -1,0 +1,3 @@
+[submodule "fftw"]
+	path = fftw
+	url = https://github.com/FFTW/fftw3.git

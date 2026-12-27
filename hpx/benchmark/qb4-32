@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSL-1.0 OR GPL-2.0-or-later
+# Opt-in per-rank page placement for the first 32 cores on Queen Bee 4.
+# Use after Open MPI sets the rank CPU mask and before the program starts.
+set -eu
+if [ "$#" -eq 0 ]; then
+    echo 'Usage: qb4-32 PROGRAM [ARG ...]' >&2
+    exit 2
+fi
+mask=
+while read -r key value; do
+    if [ "$key" = Cpus_allowed_list: ]; then
+        mask=$value
+        break
+    fi
+done < /proc/self/status
+if [ "$mask" != 0-31 ] ||
+   ! read -r first < /sys/devices/system/node/node0/cpulist ||
+   ! read -r second < /sys/devices/system/node/node1/cpulist ||
+   [ "$first" != 0-15 ] || [ "$second" != 16-31 ]; then
+    echo 'qb4-32 requires cores 0-31 on NUMA domains 0 (0-15) and 1 (16-31)' >&2
+    exit 1
+fi
+exec numactl --interleave=0,1 "$@"

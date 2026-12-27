@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSL-1.0
+cmake_minimum_required(VERSION 3.18)
+project(hpx_transpose_check LANGUAGES CXX)
+find_package(HPX 2 REQUIRED)
+if(NOT HPX_WITH_PARCELPORT_MPI OR HPX_WITH_PARCELPORT_TCP OR HPX_ALLOCATOR_SUPPORT_WITH_CACHING)
+    message(FATAL_ERROR "Use HPX 2 with MPI ON, TCP OFF and allocator caching OFF")
+endif()
+add_executable(check_transpose check.cpp queues.cpp numa.cpp)
+target_compile_features(check_transpose PRIVATE cxx_std_20)
+target_link_libraries(check_transpose PRIVATE HPX::hpx)

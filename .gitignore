@@ -1,7 +1,5 @@
-/build/
-/cmake-build-*/
-/CMakeFiles/
-/CMakeCache.txt
-/Testing/
-/*.cmake
-compile_commands.json
+/build*/
+/dist/
+/boost/build*/
+/hpx/example/build*/
+__pycache__/
