@@ -144,7 +144,7 @@
 +    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/boost>)
 +  add_library(FFTW3::${hpx_lib} ALIAS ${hpx_lib})
 +  list(APPEND fftw_exports ${hpx_lib})
-+  install(FILES hpx/fftw3-hpx.h boost/fftw3-hpx-runtime.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
++  install(FILES hpx/fftw3-hpx.h hpx/fftw3-hpx-pruned.hpp boost/fftw3-hpx-runtime.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 +  install(FILES COPYING COPYRIGHT DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3)
 +  install(FILES hpx/LICENSING.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3/hpx)
 +  install(FILES boost/LICENSE_1_0.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hpxfftw3/boost)

@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include <fftw3-hpx.h>
-
-#include <hpx/collectives/all_reduce.hpp>
-#include <fftw3-hpx-runtime.hpp>
-#include <hpx/hpx_init.hpp>
-#include <hpx/runtime.hpp>
-#include <hpx/runtime_local/get_os_thread_count.hpp>
-
-#include <hpx/executors/parallel_executor.hpp>
-#include <hpx/synchronization/latch.hpp>
-#include <hpx/threading_base/scheduler_base.hpp>
-#include <hpx/threading_base/thread_data.hpp>
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -22,6 +9,21 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include <hpx/collectives/all_reduce.hpp>
+#include <hpx/hpx_init.hpp>
+#include <hpx/runtime.hpp>
+#include <hpx/runtime_local/get_os_thread_count.hpp>
+#include <hpx/executors/parallel_executor.hpp>
+#include <hpx/synchronization/latch.hpp>
+#include <hpx/threading_base/scheduler_base.hpp>
+#include <hpx/threading_base/thread_data.hpp>
+
+#include <fftw3-hpx.h>
+#include <fftw3-hpx-pruned.hpp>
+#include <fftw3-hpx-runtime.hpp>
 
 namespace {
 using index_t = std::ptrdiff_t;
@@ -49,6 +51,53 @@ void check(bool ok, const char* what)
 {
     if (!ok && errors++ == 0)
         std::fprintf(stderr, "Locality %u: %s\n", hpx::get_locality_id(), what);
+}
+
+// An impulse has a known phase at every mode, including Nyquist.
+// Verify the shifted input, frequency ownership and the cropped inverse
+// independently, then reuse the arena with a different amplitude.
+void verify_pruned(int d, int n, int m, int g)
+{
+    int const y = d == 2 ? m / 2 + 1 : m, w = n + 2 * g;
+    int const rows = d == 2 ? 1 : n, lanes = d == 2 ? 1 : m / 2 + 1;
+    index_t nx, x0, ny, y0, nw, w0;
+    fftw_hpx_local_size_2d_transposed(n, y, &nx, &x0, &ny, &y0);
+    fftw_hpx_local_size_2d(w, y, &nw, &w0);
+    std::vector<double> source(nx * rows * n);
+    if (x0 <= n - 1 && n - 1 < x0 + nx)
+        source[((n - 1 - x0) * rows) * n + n - 1] = 1.;
+
+    fftw_hpx::PrunedPlan plan(d, n, m, g);
+    auto arena = allocate(plan.doubles());
+    if (!plan.bind(arena.get()))
+        throw std::runtime_error("Cannot plan pruned transform");
+    for (double scale : {0.5, -1.}) {
+        plan.load(source.data(), scale);
+        plan.forward();
+        auto *p = complex_data(arena.get());
+        for (index_t j = y0; j < y0 + ny; ++j)
+            for (int i = 0; i < m; ++i)
+                for (int k = 0; k < lanes; ++k, ++p) {
+                    auto const dot = (i + k) * (n - 1 + g) + j * (d == 2 ? n - 1 + g : g);
+                    double const phase = -2. * std::acos(-1.) * dot / m;
+                    check(std::abs((*p)[0] - scale * std::cos(phase)) < 1.e-11 &&
+                          std::abs((*p)[1] - scale * std::sin(phase)) < 1.e-11,
+                          "pruned spectrum mismatch");
+                }
+        plan.inverse();
+        auto *line = plan.spatial();
+        double const norm = m * m * (d == 2 ? 1 : m);
+        for (index_t i = w0; i < w0 + nw; ++i) {
+            for (int j = 0; j < (d == 2 ? 1 : w); ++j, line += m + 2)
+                for (int k = 0; k < w; ++k) {
+                    bool const hit = i == n - 1 + g && (d == 2 || j == g) && k == n - 1 + g;
+                    check(std::abs(line[k] / norm - (hit ? scale : 0.)) < 1.e-11,
+                          "pruned output mismatch");
+                }
+            if (d == 3)
+                line += (m - w) * (m + 2);
+        }
+    }
 }
 
 void local_transform(int workers)
@@ -378,6 +427,10 @@ int hpx_main()
     for (int n : {30, 36}) { // rectangular and square six-step layouts
         verify_1d(n, false);
         verify_1d(n, true);
+    }
+    for (int d : {2, 3}) {
+        verify_pruned(d, 2, 4, 1);
+        verify_pruned(d, 7, 18, 2);
     }
     verify_transpose(5, 7, 2, true);
     // Equal blocks on two and four localities. Alternate plans and

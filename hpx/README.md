@@ -310,6 +310,44 @@ use any positive length. For one-dimensional real data use local FFTW.
 There are no MPI communicator, custom block, distributed wisdom, or
 new-array execution APIs for HPX plans.
 
+### Pruned real transforms for a padded convolution
+
+`<fftw3-hpx-pruned.hpp>` provides `fftw_hpx::PrunedPlan` for double precision
+in 2D and 3D. It uses the existing collective transpose and local FFTW plans.
+Use matching parameters on all localities, after initializing FFTW threads.
+The unpadded width is `n`, the even padded width is `m`, and the requested
+halo has `g` cells on each side. Choose `m >= n + 2*g` and sufficiently
+large to avoid wraparound in the application.
+
+```cpp
+fftw_hpx::PrunedPlan plan(d, n, m, g);
+// Allocate plan.doubles() doubles with fftw_alloc_real on each locality.
+// Collectively check allocations, then call plan.bind(arena) on every
+// locality and collectively check its return value before using the plan.
+plan.load(source, scale);
+plan.forward();
+// Apply the convolution multiplier to the transposed spectrum at arena.
+plan.inverse();
+double const *output = plan.spatial();
+```
+
+The caller owns the arena. The dense source has the local x rows of
+`n^d`, last dimension fastest. The plan translates it by `g` along every
+axis, so its first point has coordinates `(g,g)` or `(g,g,g)`. The spectrum
+has the usual transposed r2c layout for `m^d`, including the phase from
+this translation. The inverse is unnormalized. The output x partition
+uses width `w = n + 2*g`. Read the first `w` values of each row and, in 3D,
+the first `w` rows of each plane. The row pitch is `m + 2` doubles, and
+the 3D plane pitch is `m * (m + 2)`. Query local counts and starts with
+`fftw_hpx_local_size_2d` for leading widths `n` and `w`. Empty owners
+participate in both transposes.
+
+As in [FLUPS, §3.2](https://arxiv.org/pdf/2006.09300#page=7), padding
+is introduced one axis at a time. The forward transpose carries just
+`n` x planes and the inverse returns `w`. Moving compact rows from the
+end during expansion and from the start during cropping lets the
+transposed spectrum reuse the same arena as the spatial slabs.
+
 ## Execution and memory
 
 The implementation uses FFTW's threaded Guru64 plans for local batches.
@@ -412,6 +450,9 @@ unless the send borrows a single input row. The remaining layouts keep
 separate packing and unpacking passes.
 
 A rectangular transpose retains the intermediate slab where needed.
+Each peer splits its own input by rows under the same strip budget.
+Its partner receives those rows as columns. If one side finishes first,
+it participates with empty packets for the remaining rounds.
 Plans can also reuse a separate input with `FFTW_DESTROY_INPUT` when its
 capacity and the order of operations permit. A normal single-locality
 DFT uses a direct FFTW plan.

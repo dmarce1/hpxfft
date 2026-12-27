@@ -211,7 +211,7 @@ real* pack(int workers, real* dst, real* src, matrix m, extent rows, slab cols)
 
 // Both peers split along the lower locality's axis. Its row strip is
 // exactly the higher locality's column strip, including a short tail.
-// Rectangular matrices keep their asymmetric single-packet exchange.
+// Rectangular matrices have separate outgoing and incoming row ranges.
 struct region {
     slab rows, cols;
 };
@@ -238,7 +238,24 @@ void for_strips(world w, extent peer, matrix m, extent limit, extent tile, F vis
     if ((!x.size || !py.size) && (!px.size || !y.size))
         return;
     region from{{x.size, 0}, py};
-    if (m.rows != m.cols || !limit || x.size * py.size * m.tuple <= limit) {
+    if (limit && m.rows != m.cols) {
+        // Use local rows on send and the partner's rows on receive.
+        // Both ends must execute the same number of rendezvous even
+        // if one direction has no data. One row is the minimum strip.
+        auto step = [&](extent cols) {
+            return cols ? std::max<extent>(1, limit / m.tuple / cols) : 0;
+        };
+        extent const a = step(py.size), b = step(y.size);
+        extent const nx = a ? x.size : 0, np = b ? px.size : 0;
+        for (extent i = 0, j = 0; i < nx || j < np;) {
+            extent const ni = std::min(nx - i, a), nj = std::min(np - j, b);
+            visit(region{{ni, i}, py}, region{{y.size, 0}, {nj, px.start + j}});
+            i += ni;
+            j += nj;
+        }
+        return;
+    }
+    if (!limit || x.size * py.size * m.tuple <= limit) {
         visit(from, region{{y.size, 0}, px});
         return;
     }
