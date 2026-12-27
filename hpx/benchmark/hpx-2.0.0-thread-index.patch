@@ -1,0 +1,55 @@
+--- a/libs/core/schedulers/include/hpx/schedulers/thread_queue.hpp
++++ b/libs/core/schedulers/include/hpx/schedulers/thread_queue.hpp
+@@ -45,4 +45,5 @@
+ #include <mutex>
+ #include <string>
++#include <type_traits>
+ #include <unordered_set>
+ #include <utility>
+@@ -53,4 +54,23 @@
+ ///////////////////////////////////////////////////////////////////////////////
+ namespace hpx::threads::policies {
++
++    namespace detail {
++        // Private schedulers can provide their own live thread index. Keep
++        // the existing representation for all other staging policies.
++        template <typename Staging, typename = void>
++        struct thread_queue_map
++        {
++            using type = std::unordered_set<thread_id_type,
++                std::hash<thread_id_type>, std::equal_to<>,
++                util::internal_allocator<thread_id_type>>;
++        };
++
++        template <typename Staging>
++        struct thread_queue_map<Staging,
++            std::void_t<typename Staging::thread_map_type>>
++        {
++            using type = typename Staging::thread_map_type;
++        };
++    }    // namespace detail
+
+     ///////////////////////////////////////////////////////////////////////////
+@@ -97,6 +117,5 @@
+         // ones)
+         using thread_map_type =
+-            std::unordered_set<thread_id_type, std::hash<thread_id_type>,
+-                std::equal_to<>, util::internal_allocator<thread_id_type>>;
++            typename detail::thread_queue_map<StagedQueuing>::type;
+
+         using thread_heap_type = std::vector<thread_id_type,
+@@ -263,5 +282,5 @@
+
+                 // add the new entry to the map of all threads
+-                std::pair<thread_map_type::iterator, bool> const p =
++                auto const p =
+                     thread_map_.emplace(thrd.noref());
+
+@@ -871,6 +890,6 @@
+
+                 // add a new entry in the map for this thread
+-                std::pair<thread_map_type::iterator, bool> const p =
++                auto const p =
+                     thread_map_.emplace(thrd.noref());
+
+                 if (HPX_UNLIKELY(!p.second))
